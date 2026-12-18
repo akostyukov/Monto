@@ -1,12 +1,12 @@
 # Third-party notices and source code
 
-[Monto v0.1.0](https://github.com/akostyukov/Monto/releases/tag/v0.1.0) · Windows x64 · [Monto source](https://github.com/akostyukov/Monto/tree/ae0be3e5a761fc8cc9fa5d610bbcefb3ccb68028) · [GNU GPL v3](https://github.com/akostyukov/Monto/blob/ae0be3e5a761fc8cc9fa5d610bbcefb3ccb68028/LICENSE)
+[Monto](README.md) · Windows x64 · [GNU GPL v3](LICENSE)
 
-The portable executable contains a Go launcher, the editor, two FFmpeg tools and a separate build of FFmpeg inside libmpv. The hashes below identify the files covered by this notice.
+These notices cover the third-party components bundled with Monto for Windows x64. The FFmpeg command-line tools and the FFmpeg libraries inside libmpv come from different builds.
 
 > **Source availability is incomplete.** The exact Go modules and the main media revisions are known. The build scripts and patches for Gyan's tools, some dependency revisions and some third-party notices remain unverified. Project links and version matches alone cannot establish the complete corresponding source for these binaries.
 
-[FFmpeg tools](#ffmpeg-tools) · [libmpv](#libmpv) · [Go](#go) · [File hashes](#file-hashes) · [License texts](#license-texts)
+[FFmpeg tools](#ffmpeg-tools) · [libmpv](#libmpv) · [Go](#go) · [Component hashes](#component-hashes) · [License texts](#license-texts)
 
 ## FFmpeg tools
 
@@ -15,7 +15,7 @@ The portable executable contains a Go launcher, the editor, two FFmpeg tools and
 | `ffmpeg.exe` | © 2000–2026 the FFmpeg developers | GPL-3.0-or-later |
 | `ffprobe.exe` | © 2007–2026 the FFmpeg developers | GPL-3.0-or-later |
 
-The [release builder](https://github.com/akostyukov/Monto/blob/ae0be3e5a761fc8cc9fa5d610bbcefb3ccb68028/cmd/release/main_windows.go) packages the two tools unchanged. Both executables match [Gyan's FFmpeg 9.1 Essentials build](https://github.com/GyanD/codexffmpeg/releases/tag/9.1). Its [7z archive](https://github.com/GyanD/codexffmpeg/releases/download/9.1/ffmpeg-9.1-essentials_build.7z) contains the build configuration and dependency versions in `README.txt`. The binaries report `--enable-static`, `--enable-gpl` and `--enable-version3`.
+The [release builder](cmd/release/main_windows.go) packages the two tools unchanged. Both executables match [Gyan's FFmpeg 9.1 Essentials build](https://github.com/GyanD/codexffmpeg/releases/tag/9.1). Its [7z archive](https://github.com/GyanD/codexffmpeg/releases/download/9.1/ffmpeg-9.1-essentials_build.7z) contains the build configuration and dependency versions in `README.txt`. The binaries report `--enable-static`, `--enable-gpl` and `--enable-version3`.
 
 [FFmpeg source at `74e4393595`](https://github.com/FFmpeg/FFmpeg/tree/74e4393595cf2b5857f0da925c4e0dd74ea306e5) · [Source archive](https://github.com/FFmpeg/FFmpeg/archive/74e4393595cf2b5857f0da925c4e0dd74ea306e5.tar.gz) · [Licensing notes](https://github.com/FFmpeg/FFmpeg/blob/74e4393595cf2b5857f0da925c4e0dd74ea306e5/LICENSE.md) · [GPL v3](https://github.com/FFmpeg/FFmpeg/blob/74e4393595cf2b5857f0da925c4e0dd74ea306e5/COPYING.GPLv3)
 
@@ -247,7 +247,7 @@ The DLL contains paths for the [Rust standard library](https://github.com/rust-l
 
 ## Go
 
-The Windows launcher and editor were built with [Go 1.27.4](https://go.googlesource.com/go/+/refs/tags/go1.27.4/) ([source archive](https://go.dev/dl/go1.27.4.src.tar.gz)). These 11 modules appear in their Go build records. The version links use Go's module archive format. Archive and module manifest checksums match the tagged [go.sum](https://github.com/akostyukov/Monto/blob/ae0be3e5a761fc8cc9fa5d610bbcefb3ccb68028/go.sum).
+The Windows launcher and editor use [Go 1.27.4](https://go.googlesource.com/go/+/refs/tags/go1.27.4/) ([source archive](https://go.dev/dl/go1.27.4.src.tar.gz)). The table lists the modules linked into each executable. The version links point to Go module archives. [go.sum](go.sum) records checksums for the archives and module manifests.
 
 | Module | Source archive | Used by | Main license |
 | --- | --- | --- | --- |
@@ -265,16 +265,14 @@ The Windows launcher and editor were built with [Go 1.27.4](https://go.googlesou
 
 - The MIT license for the Go binding `go-mpv` covers the binding. The native DLL has [separate terms](#libmpv).
 - The editor embeds Go Regular by Bigelow & Holmes and uses Material Design checkbox and radio icons from Shiny. Additional notices cover HarfBuzz, font language data, Unicode data and adaptations of the Unicode bidirectional algorithm.
-- `github.com/godbus/dbus/v5` is an indirect requirement in [go.mod](https://github.com/akostyukov/Monto/blob/ae0be3e5a761fc8cc9fa5d610bbcefb3ccb68028/go.mod). It does not appear in either Windows executable's build record.
+- [go.mod](go.mod) lists `github.com/godbus/dbus/v5` as an indirect dependency. Neither Windows executable links it.
 
-## File hashes
+## Component hashes
 
-The native files below matched the original release archives byte for byte. The two files named `Monto.exe` are the outer launcher and the editor extracted from its payload.
+These SHA-256 hashes identify the bundled media components and their upstream archives. The three binaries match the files in the archives byte for byte.
 
 | File | SHA-256 |
 | --- | --- |
-| Monto.exe (download) | `8a69bc02c9d4fad35371d61d58e0807597823b8794856dcb5ece32cfb7d0df4c` |
-| Monto.exe (editor) | `32c8a97aef3845d14c3ad4ca9fbd1569410df71e6fbcd668ea7d8107d0d5d624` |
 | ffmpeg.exe | `ed8f66cb877087a96f5bbb40a2944f0e764f2ad8870d5cb647360d912e62bc07` |
 | ffprobe.exe | `df0199f606faa88e9ad192732a7c3987acfb647663534c297772e17730611a08` |
 | libmpv-2.dll | `0cdea144d82472c0fa7b74e6184d30cbea123d2bcad9f4f8dec9bded4fccb62a` |
@@ -285,7 +283,7 @@ The native files below matched the original release archives byte for byte. The 
 
 These notices reproduce the license texts recovered for the indicated components. Identical texts are grouped together. The license files in each upstream source tree contain further component-specific terms.
 
-- [GNU General Public License v3](https://github.com/akostyukov/Monto/blob/ae0be3e5a761fc8cc9fa5d610bbcefb3ccb68028/LICENSE) · [mpv copyright and exceptions](https://github.com/mpv-player/mpv/blob/afd386480c27e8556e9fdef503a9ca82ab754d4f/Copyright) · [FFmpeg license information](https://github.com/FFmpeg/FFmpeg/blob/74e4393595cf2b5857f0da925c4e0dd74ea306e5/LICENSE.md)
+- [GNU General Public License v3](LICENSE) · [mpv copyright and exceptions](https://github.com/mpv-player/mpv/blob/afd386480c27e8556e9fdef503a9ca82ab754d4f/Copyright) · [FFmpeg license information](https://github.com/FFmpeg/FFmpeg/blob/74e4393595cf2b5857f0da925c4e0dd74ea306e5/LICENSE.md)
 - This software is based in part on the work of the Independent JPEG Group.
 - Portions of this software are copyright © 2026 The FreeType Project (https://freetype.org). All rights reserved.
 - Rust is copyright © The Rust Project Contributors. See the [Rust copyright notice](https://github.com/rust-lang/rust/blob/1ed2df61a19042f231709eb05d032ae9e2cb2084/COPYRIGHT).
