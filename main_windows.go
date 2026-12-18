@@ -14,6 +14,7 @@ import (
 )
 
 func main() {
+	enablePerMonitorDPI()
 	go func() {
 		if err := run(); err != nil {
 			showError(err)

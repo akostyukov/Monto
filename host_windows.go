@@ -27,6 +27,10 @@ var (
 	redrawWindow   = user32.NewProc("RedrawWindow")
 	showWindow     = user32.NewProc("ShowWindow")
 	messageBox     = user32.NewProc("MessageBoxW")
+	gdi32          = syscall.NewLazyDLL("gdi32.dll")
+	getStockObject = gdi32.NewProc("GetStockObject")
+	setBrushColor  = gdi32.NewProc("SetDCBrushColor")
+	setBkColor     = gdi32.NewProc("SetBkColor")
 	dialogs        = syscall.NewLazyDLL("comdlg32.dll")
 	openDialog     = dialogs.NewProc("GetOpenFileNameW")
 	saveDialog     = dialogs.NewProc("GetSaveFileNameW")
@@ -45,6 +49,20 @@ func wide(s string) *uint16 {
 	return p
 }
 
+// Gio sets per-monitor DPI on its window thread. Set the same default before
+// creating any windows so mpv's own threads also size the child in physical pixels.
+func enablePerMonitorDPI() {
+	const perMonitorV2 = ^uintptr(3) // DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2
+	set := user32.NewProc("SetProcessDpiAwarenessContext")
+	if set.Find() == nil {
+		set.Call(perMonitorV2)
+	}
+}
+
+func colorRef(rgb uint32) uint32 {
+	return (rgb&0xff)<<16 | (rgb & 0xff00) | rgb>>16
+}
+
 // Keep the native Windows title bar and its snap menu. The attributes only
 // affect this window; older versions of DWM can ignore them.
 func styleTitleBar(hwnd uintptr) {
@@ -57,10 +75,9 @@ func styleTitleBar(hwnd uintptr) {
 		captionColor = 35
 	)
 	dark := uint32(1)
-	bg := uint32(panel)
-	colorRef := (bg&0xff)<<16 | (bg & 0xff00) | bg>>16
+	caption := colorRef(panel)
 	set.Call(hwnd, useDarkMode, uintptr(unsafe.Pointer(&dark)), unsafe.Sizeof(dark))
-	set.Call(hwnd, captionColor, uintptr(unsafe.Pointer(&colorRef)), unsafe.Sizeof(colorRef))
+	set.Call(hwnd, captionColor, uintptr(unsafe.Pointer(&caption)), unsafe.Sizeof(caption))
 }
 
 func showError(err error) {
@@ -163,10 +180,20 @@ func (h *videoHost) installWindowHandler() {
 	// Subclass only our top-level window, on the thread that owns it.
 	callback := syscall.NewCallback(func(hwnd, msg, wp, lp, id, ref uintptr) uintptr {
 		const (
-			wmDropFiles     = 0x0233
-			wmPointerUpdate = 0x0245
-			firstButton     = 0x0010 // POINTER_MESSAGE_FLAG_FIRSTBUTTON, high word of wParam
+			wmCtlColorStatic = 0x0138
+			wmDropFiles      = 0x0233
+			wmPointerUpdate  = 0x0245
+			firstButton      = 0x0010 // POINTER_MESSAGE_FLAG_FIRSTBUTTON, high word of wParam
 		)
+		if msg == wmCtlColorStatic && lp == h.handle {
+			// mpv resizes asynchronously. Paint any exposed edge like the editor.
+			const dcBrush = 18 // DC_BRUSH, owned by Windows
+			bg := uintptr(colorRef(background))
+			setBkColor.Call(wp, bg)
+			setBrushColor.Call(wp, bg)
+			brush, _, _ := getStockObject.Call(dcBrush)
+			return brush
+		}
 		if msg == wmDropFiles {
 			defer finishDrop.Call(wp)
 			n, _, _ := dropFile.Call(wp, 0, 0, 0)
