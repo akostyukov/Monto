@@ -5,6 +5,7 @@ import (
 	"time"
 
 	"gioui.org/app"
+	"gioui.org/io/system"
 	"gioui.org/layout"
 	"gioui.org/op"
 	"gioui.org/widget/material"
@@ -31,6 +32,7 @@ func run() error {
 	defer session.Close()
 	w := new(app.Window)
 	w.Option(app.Title(appName), app.Size(1140, 710), app.MinSize(820, 560))
+	w.Perform(system.ActionCenter)
 	var ops op.Ops
 	var ui *editor
 	var host *videoHost
