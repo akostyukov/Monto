@@ -44,12 +44,19 @@ func (v *editor) editBar(gtx layout.Context, r image.Rectangle) {
 		v.undoEdit()
 		selected, canDelete = v.selection()
 	}
-	if canDelete {
+	reset := image.Rect(r.Max.X-dp(120), r.Min.Y, r.Max.X, r.Max.Y)
+	mute := image.Rect(reset.Min.X-dp(144), r.Min.Y, reset.Min.X-dp(16), r.Max.Y)
+	info := image.Rect(x+dp(8), r.Min.Y, mute.Min.X-dp(12), r.Max.Y)
+	if canDelete && info.Dx() >= dp(106) {
 		caption := clockText(selected.to - selected.from)
-		if r.Max.X-x >= dp(206) {
+		if info.Dx() >= dp(210) {
 			caption = "Выбрано   " + caption
 		}
-		v.label(gtx, image.Rect(x, r.Min.Y, r.Max.X, r.Max.Y), layout.E, caption, 13, accent, true)
+		v.label(gtx, info, layout.W, caption, 13, accent, true)
+	}
+	v.muteBox(gtx, mute)
+	if v.button(gtx, reset, "Сбросить всё", v.canReset(), false) {
+		v.resetEdits()
 	}
 }
 

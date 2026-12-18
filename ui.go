@@ -1,7 +1,6 @@
 package main
 
 import (
-	"fmt"
 	"image"
 	"image/color"
 	"strconv"
@@ -136,14 +135,13 @@ func drawLogo(gtx layout.Context, header int) {
 	paint.FillShape(gtx.Ops, rgb(0x128777), clip.Outline{Path: path.End()}.Op())
 }
 
-func (v *editor) draw(gtx layout.Context, area, side image.Rectangle, header, footer int) {
+func (v *editor) draw(gtx layout.Context, area image.Rectangle, header, footer int) {
 	dp := gtx.Dp
 	size := gtx.Constraints.Max
 	width := size.X
 	fill(gtx, image.Rectangle{Max: size}, 0, background)
 	fill(gtx, image.Rect(0, 0, width, header), 0, panel)
 	fill(gtx, image.Rect(0, header-1, width, header), 0, line)
-	fill(gtx, image.Rect(side.Min.X-dp(16), header, width, footer), 0, panel)
 
 	drawLogo(gtx, header)
 	v.drawHeader(gtx, width, header)
@@ -164,88 +162,10 @@ func (v *editor) draw(gtx layout.Context, area, side image.Rectangle, header, fo
 				v.browse()
 			}
 		}
-	}
-	if !v.video.Empty() {
+	} else {
 		v.editBar(gtx, image.Rect(area.Min.X, area.Max.Y+dp(12), area.Max.X, area.Max.Y+dp(44)))
 	}
-	v.drawSide(gtx, side)
 	v.transport(gtx, footer)
-}
-
-func (v *editor) drawSide(gtx layout.Context, side image.Rectangle) {
-	dp := gtx.Dp
-	x, y, end := side.Min.X, side.Min.Y, side.Max.X
-	// At minimum window height, use part of the panel padding for the
-	// audio row without shrinking the crop controls or time fields.
-	gap, audioHeight := dp(8), dp(40)
-	if side.Dy() < dp(392) {
-		y -= dp(8)
-		gap, audioHeight = dp(2), dp(28)
-	}
-	on := v.canEdit()
-	v.label(gtx, image.Rect(x, y, end-dp(70), y+dp(30)), layout.W, "Обрезка кадра", 15, primary, true)
-	if v.button(gtx, image.Rect(end-dp(64), y, end, y+dp(30)), "Сброс", on, false) {
-		v.crop.reset(v.source)
-	}
-	cell := (side.Dx() - dp(10)) / 2
-	r := v.crop.rect
-	fields := []struct {
-		title string
-		value int
-		edge  grip
-		step  image.Point
-	}{
-		{"Слева", r.Min.X, left, image.Pt(1, 0)},
-		{"Справа", v.crop.size.X - r.Max.X, right, image.Pt(-1, 0)},
-		{"Сверху", r.Min.Y, top, image.Pt(0, 1)},
-		{"Снизу", v.crop.size.Y - r.Max.Y, bottom, image.Pt(0, -1)},
-	}
-	for i, field := range fields {
-		l := x + (i%2)*(cell+dp(10))
-		t := y + dp(38) + (i/2)*dp(65)
-		v.label(gtx, image.Rect(l, t, l+cell, t+dp(21)), layout.W, field.title, 12, secondary, false)
-		box := image.Rect(l, t+dp(23), l+cell, t+dp(56))
-		fill(gtx, box, dp(6), line)
-		fill(gtx, box.Inset(1), dp(5), 0x23272e)
-		sign := 0
-		if v.nudge(gtx, image.Rect(l, box.Min.Y, l+dp(27), box.Max.Y), false, on && field.value > 0) {
-			sign = -1
-		}
-		if v.nudge(gtx, image.Rect(l+cell-dp(27), box.Min.Y, l+cell, box.Max.Y), true, on) {
-			sign = 1
-		}
-		if sign != 0 {
-			v.crop.adjust(field.edge, r, field.step.Mul(sign))
-		}
-		v.label(gtx, box, layout.Center, strconv.Itoa(field.value), 14, primary, false)
-	}
-	result := "—"
-	if !v.video.Empty() {
-		result = fmt.Sprintf("%d × %d", v.crop.rect.Dx(), v.crop.rect.Dy())
-	}
-	v.label(gtx, image.Rect(x, y+dp(167), end, y+dp(194)), layout.W, "Итог, пикс.", 13, secondary, false)
-	v.label(gtx, image.Rect(x, y+dp(167), end, y+dp(194)), layout.E, result, 15, accent, true)
-	y = v.rangePanel(gtx, x, y+dp(203), end) + gap
-	fill(gtx, image.Rect(x, y, end, y+1), 0, line)
-	v.muteBox(gtx, image.Rect(x, y+1, end, y+audioHeight))
-}
-
-func (v *editor) nudge(gtx layout.Context, box image.Rectangle, plus, enabled bool) bool {
-	state := v.control(gtx, box, enabled, pointer.CursorPointer)
-	ink := uint32(secondary)
-	if !enabled {
-		ink = 0x656e7b
-	} else if state.hovered {
-		fill(gtx, box.Inset(1), gtx.Dp(5), line)
-		ink = accent
-	}
-	x, y := (box.Min.X+box.Max.X)/2, (box.Min.Y+box.Max.Y)/2
-	d, s := gtx.Dp(5), max(1, gtx.Dp(1))
-	fill(gtx, image.Rect(x-d, y, x+d+s, y+s), 0, ink)
-	if plus {
-		fill(gtx, image.Rect(x, y-d, x+s, y+d+s), 0, ink)
-	}
-	return state.clicked
 }
 
 // Draw the transport symbols as vectors so they don't depend on emoji fonts.
@@ -325,7 +245,7 @@ func (v *editor) transport(gtx layout.Context, y int) {
 		x := v.timeX(v.shownTime())
 		v.drawMarkers(gtx, cy, h)
 		r := dp(6)
-		if v.seek.dragging || v.mouse.In(t) {
+		if v.seek.dragging || v.overTrack(gtx) {
 			r = dp(8)
 		}
 		fill(gtx, image.Rect(x-r, cy-r, x+r, cy+r), r, primary)
@@ -347,5 +267,58 @@ func (v *editor) transport(gtx layout.Context, y int) {
 	}
 	if v.transportButton(gtx, center+spacing, (y+b)/2, markOut) {
 		v.seekTo(v.rangeEnd(), false)
+	}
+	v.exportButton(gtx, image.Rect(size.X-dp(144), y, size.X-dp(16), b))
+}
+
+func (v *editor) exportButton(gtx layout.Context, box image.Rectangle) {
+	dp := gtx.Dp
+	if job := v.job; job != nil {
+		if job.stopping {
+			fill(gtx, box, dp(6), surface)
+			v.label(gtx, box, layout.Center, "Отмена…", 13, secondary, false)
+			return
+		}
+		percent := int(job.percent.Load())
+		cancel := image.Rect(box.Min.X-dp(104), box.Min.Y, box.Min.X-dp(8), box.Max.Y)
+		if v.button(gtx, cancel, "Отмена", percent < 100, false) {
+			job.stop()
+		}
+
+		// Invert just the part of the text covered by the moving fill.
+		defer clip.UniformRRect(box, dp(6)).Push(gtx.Ops).Pop()
+		caption := strconv.Itoa(percent) + "%"
+		fill(gtx, box, 0, line)
+		v.label(gtx, box, layout.Center, caption, 13, primary, true)
+		if percent > 0 {
+			filled := box
+			filled.Max.X = box.Min.X + (box.Dx()*percent+50)/100
+			defer clip.Rect(filled).Push(gtx.Ops).Pop()
+			fill(gtx, filled, 0, accent)
+			v.label(gtx, box, layout.Center, caption, 13, background, true)
+		}
+		return
+	}
+	if v.notice != "" && gtx.Now.Before(v.noticeUntil) {
+		if v.notice == exportCanceled {
+			fill(gtx, box, dp(6), surface)
+			v.label(gtx, box, layout.Center, exportCanceled, 13, secondary, false)
+			return
+		}
+		fill(gtx, box, dp(6), accent)
+		box.Min.X += dp(20)
+		width := v.label(gtx, box, layout.Center, "Готово", 13, background, true)
+		x := box.Min.X + (box.Dx()-width)/2 - dp(20)
+		y := box.Min.Y + box.Dy()/2
+		var check clip.Path
+		check.Begin(gtx.Ops)
+		check.MoveTo(f32.Pt(float32(x), float32(y)))
+		check.LineTo(f32.Pt(float32(x+dp(4)), float32(y+dp(4))))
+		check.LineTo(f32.Pt(float32(x+dp(12)), float32(y-dp(4))))
+		paint.FillShape(gtx.Ops, rgb(background), clip.Stroke{Path: check.End(), Width: float32(dp(2))}.Op())
+		return
+	}
+	if v.button(gtx, box, "Экспорт", v.canEdit() && v.duration > 0 && !v.emptyRange, true) {
+		v.askOutput()
 	}
 }

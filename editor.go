@@ -25,7 +25,6 @@ type editor struct {
 	pickOutput   func(string)
 	cursor       func() (image.Point, bool)
 	choosing     bool
-	edit         *timeEdit
 	timeline     timeline
 	markerBefore timelineEdit
 	mute         bool
@@ -40,12 +39,22 @@ type editor struct {
 
 	drag       grip
 	start      image.Rectangle
+	anchor     dragAnchor
 	down       image.Point
 	mouse      image.Point
 	click      bool
 	pressed    bool
 	owner      pointer.ID
 	sourceType pointer.Source
+}
+
+// Changing drag speed starts a new movement from the current edit. Keep
+// down and start intact for click detection and a single undo per gesture.
+type dragAnchor struct {
+	mouse   image.Point
+	crop    image.Rectangle
+	seconds float64
+	fine    bool
 }
 
 func (v *editor) open(path string) {
@@ -64,7 +73,7 @@ func (v *editor) open(path string) {
 	if before.ready {
 		v.previous = &before
 	}
-	v.edit, v.notice = nil, ""
+	v.notice = ""
 	v.drag, v.pressed = 0, false
 }
 
@@ -89,10 +98,7 @@ func (v *editor) finishOpen() {
 	v.previous = nil
 	if v.ready {
 		v.timeline, v.markerBefore, v.crop = timeline{}, timelineEdit{}, cropBox{}
-		if v.mute {
-			v.mute = false
-			v.previewMute(false)
-		}
+		v.setMute(false)
 		return
 	}
 	if previous == nil {
@@ -120,6 +126,16 @@ func (v *editor) canEdit() bool {
 	return v.ready && !v.reloading && !v.video.Empty() && !v.choosing && v.job == nil
 }
 
+func (v *editor) setMute(mute bool) {
+	if v.mute == mute {
+		return
+	}
+	v.mute = mute
+	if v.client != nil {
+		v.previewMute(mute)
+	}
+}
+
 func (v *editor) updateOverlay(gtx layout.Context) {
 	if v.video.Empty() || v.reloading {
 		v.osd = overlayState{busy: v.osd.busy}
@@ -142,10 +158,10 @@ func (v *editor) frame(gtx layout.Context) {
 	dp := gtx.Dp
 	size := gtx.Constraints.Max
 	pad, header, footer := dp(16), dp(56), size.Y-dp(118)
-	sideX := size.X - dp(250)
-	area := image.Rect(pad, header+pad, sideX-pad, footer-pad)
-	side := image.Rect(sideX+pad, header+pad, size.X-pad, footer-pad)
-	v.track = image.Rect(pad, footer+dp(6), size.X-pad, footer+dp(32))
+	area := image.Rect(pad, header+pad, size.X-pad, footer-pad)
+	// The brackets extend 12 dp beyond the ends of the track.
+	inset := pad + dp(12)
+	v.track = image.Rect(inset, footer+dp(6), size.X-inset, footer+dp(32))
 	v.video = image.Rectangle{}
 	if v.ready && v.source.X > 0 {
 		area.Max.Y -= dp(44)
@@ -162,7 +178,7 @@ func (v *editor) frame(gtx layout.Context) {
 	v.processSeek(gtx.Now)
 	full := clip.Rect(image.Rectangle{Max: size}).Push(gtx.Ops)
 	event.Op(gtx.Ops, v)
-	v.draw(gtx, area, side, header, footer)
+	v.draw(gtx, area, header, footer)
 	full.Pop()
 	if v.click {
 		gtx.Execute(op.InvalidateCmd{})
@@ -182,7 +198,6 @@ func (v *editor) dragging() bool {
 
 func (v *editor) input(gtx layout.Context) {
 	v.click = false
-	v.updateTimeEdit(gtx)
 	filters := v.inputFilters()
 	for {
 		e, ok := gtx.Event(filters...)
@@ -191,7 +206,7 @@ func (v *editor) input(gtx layout.Context) {
 		}
 		switch e := e.(type) {
 		case key.Event:
-			v.handleKey(gtx, e)
+			v.handleKey(e)
 		case pointer.Event:
 			v.handlePointer(gtx, e)
 		}
@@ -204,52 +219,39 @@ func (v *editor) input(gtx layout.Context) {
 				v.mouse = pt
 			}
 		}
-		v.dragTo(gtx.Now)
+		v.dragTo()
 		gtx.Execute(op.InvalidateCmd{})
 	}
 	v.updateCursor(gtx)
 }
 
 func (v *editor) inputFilters() []event.Filter {
-	filters := []event.Filter{pointer.Filter{Target: v, Kinds: pointer.Press | pointer.Drag | pointer.Release |
-		pointer.Move | pointer.Cancel | pointer.Leave}}
-	if d := v.edit; d != nil {
-		return append(filters,
-			key.Filter{Focus: &d.field, Name: key.NameEscape},
-			key.Filter{Focus: &d.field, Name: key.NameTab, Optional: key.ModShift},
-		)
-	}
-	return append(filters,
+	return []event.Filter{
+		pointer.Filter{Target: v, Kinds: pointer.Press | pointer.Drag | pointer.Release |
+			pointer.Move | pointer.Cancel | pointer.Leave},
 		key.Filter{Name: key.NameSpace},
 		key.Filter{Name: key.NameLeftArrow},
 		key.Filter{Name: key.NameRightArrow},
+		key.Filter{Name: key.NameShift, Optional: key.ModShift},
 		key.Filter{Name: "S"},
 		key.Filter{Name: key.NameDeleteForward},
 		key.Filter{Name: "Z", Required: key.ModCtrl},
 		key.Filter{Name: key.NameEscape},
 		key.Filter{Name: "O", Required: key.ModCtrl},
-	)
+	}
 }
 
-func (v *editor) handleKey(gtx layout.Context, e key.Event) {
+func (v *editor) handleKey(e key.Event) {
+	if e.Name == key.NameShift {
+		v.setPrecision(e.State == key.Press)
+		return
+	}
 	if e.State != key.Press || v.choosing {
 		return
 	}
 	switch e.Name {
 	case key.NameEscape:
-		if v.edit != nil {
-			v.finishTimeEdit(gtx, false)
-		} else {
-			v.timeline.selected = 0
-		}
-	case key.NameTab:
-		if d := v.edit; d != nil && v.finishTimeEdit(gtx, true) {
-			next := markOut
-			if d.which == markOut {
-				next = markIn
-			}
-			v.startTimeEdit(gtx, next)
-		}
+		v.timeline.selected = 0
 	case key.NameSpace:
 		v.toggle()
 	case key.NameLeftArrow:
@@ -275,18 +277,21 @@ func (v *editor) handlePointer(gtx layout.Context, e pointer.Event) {
 	case pointer.Press:
 		v.pointerPress(gtx, e)
 	case pointer.Drag, pointer.Move:
+		v.setPrecision(e.Modifiers.Contain(key.ModShift))
 		v.mouse = e.Position.Round()
 	case pointer.Release:
 		if !v.pressed {
 			return
 		}
 		v.mouse = e.Position.Round()
-		v.dragTo(gtx.Now)
+		v.dragTo()
 		v.click = !v.dragging()
 		fallthrough
 	case pointer.Cancel:
 		if v.seek.dragging {
 			v.finishTimelineDrag(gtx, e.Kind == pointer.Release)
+		} else if v.drag != 0 {
+			v.rememberCrop(v.start)
 		}
 		v.drag, v.pressed, v.clipRange.held = 0, false, noMarker
 	case pointer.Leave:
@@ -301,19 +306,17 @@ func (v *editor) pointerPress(gtx layout.Context, e pointer.Event) {
 		return
 	}
 	v.mouse, v.owner, v.sourceType = e.Position.Round(), e.PointerID, e.Source
-	if !v.commitTimeOnPress(gtx) {
-		return
-	}
 	v.pressed, v.down = true, v.mouse
+	v.anchor = dragAnchor{mouse: v.down, crop: v.crop.rect}
 	if which := v.markerAt(gtx); which != noMarker {
 		v.markerBefore = v.snapshot()
 		f := &v.clipRange
-		f.held, f.anchor = which, f.from
+		f.held, v.anchor.seconds = which, f.from
 		if which == markOut {
-			f.anchor = f.to
+			v.anchor.seconds = f.to
 		}
 		v.previewBoundary()
-	} else if v.ready && !v.reloading && v.duration > 0 && v.mouse.In(v.track) {
+	} else if v.ready && !v.reloading && v.duration > 0 && v.overTrack(gtx) {
 		v.seek.begin(v.shownTime(), v.duration, v.track, v.mouse.X, gtx.Dp(8), !v.paused && !v.ended)
 		if !v.paused {
 			v.setPaused(true)
@@ -321,18 +324,21 @@ func (v *editor) pointerPress(gtx layout.Context, e pointer.Event) {
 	}
 	v.drag, v.start = v.hit(gtx), v.crop.rect
 	gtx.Execute(pointer.GrabCmd{Tag: v, ID: e.PointerID})
-	v.dragTo(gtx.Now)
+	v.dragTo()
+	v.setPrecision(e.Modifiers.Contain(key.ModShift))
 }
 
 func (v *editor) finishTimelineDrag(gtx layout.Context, released bool) {
 	if v.clipRange.held != noMarker {
 		v.rememberBounds(v.markerBefore)
 	} else if released && v.canEdit() {
-		if dx := v.mouse.X - v.down.X; dx <= gtx.Dp(4) && dx >= -gtx.Dp(4) {
+		// A single fine step is already a drag, even within click tolerance.
+		dx := v.mouse.X - v.down.X
+		if !v.anchor.fine && v.anchor.mouse == v.down && dx <= gtx.Dp(4) && dx >= -gtx.Dp(4) {
 			// A click selects the piece under the pointer even if
 			// it is within the grab radius of the playhead.
 			at := float64(v.mouse.X-v.track.Min.X) * v.duration / float64(max(1, v.track.Dx()))
-			v.pickPiece(at)
+			v.pickPiece(max(0, min(at, v.duration)))
 			if v.timeline.selected != 0 {
 				v.seek.resume = false
 			}
@@ -362,19 +368,44 @@ func (v *editor) updateCursor(gtx layout.Context) {
 	default:
 		if v.clipRange.held != noMarker || v.markerAt(gtx) != noMarker {
 			pointer.CursorEastWestResize.Add(gtx.Ops)
-		} else if v.ready && v.mouse.In(v.track) {
+		} else if v.ready && v.overTrack(gtx) {
 			pointer.CursorPointer.Add(gtx.Ops)
 		}
 	}
 }
 
-func (v *editor) dragTo(now time.Time) {
-	if v.clipRange.held != noMarker {
-		v.seek.aim(v.moveMarker(), now)
-	} else if v.seek.dragging {
-		v.movePlayhead(v.mouse.X, v.track, now)
+func (v *editor) setPrecision(fine bool) {
+	if !v.dragging() || v.anchor.fine == fine {
+		return
+	}
+	v.anchor = dragAnchor{mouse: v.mouse, crop: v.crop.rect, seconds: v.seek.target, fine: fine}
+	if !fine && v.seek.dragging && v.clipRange.held == noMarker {
+		// Resume normal scrubbing from the adjusted time, even if the pointer
+		// is now some distance from the playhead.
+		v.seek.offset = float64(v.mouse.X-v.track.Min.X) - float64(v.track.Dx())*v.seek.target/v.duration
+	}
+}
+
+func (v *editor) dragTo() {
+	delta := v.mouse.Sub(v.anchor.mouse)
+	if v.clipRange.held != noMarker || v.seek.dragging {
+		if !v.anchor.fine && v.clipRange.held == noMarker {
+			v.movePlayhead(v.mouse.X, v.track)
+			return
+		}
+		t := v.anchor.seconds + v.dragSeconds(delta.X)
+		if v.clipRange.held != noMarker {
+			t = v.setBoundary(v.clipRange.held, t)
+		}
+		v.seek.aim(v.clampTime(t))
 	} else if v.drag != 0 && !v.video.Empty() {
-		offset := scalePoint(v.mouse.Sub(v.down), v.video.Size(), v.crop.size)
-		v.crop.adjust(v.drag, v.start, offset)
+		var offset image.Point
+		if v.anchor.fine {
+			offset.X = delta.X / fineStep(v.video.Dx(), float64(v.crop.size.X))
+			offset.Y = delta.Y / fineStep(v.video.Dy(), float64(v.crop.size.Y))
+		} else {
+			offset = scalePoint(delta, v.video.Size(), v.crop.size)
+		}
+		v.crop.adjust(v.drag, v.anchor.crop, offset)
 	}
 }

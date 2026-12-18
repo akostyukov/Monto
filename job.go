@@ -18,6 +18,15 @@ type exportJob struct {
 	stopping bool
 }
 
+const exportCanceled = "Отменено"
+
+func (j *exportJob) stop() {
+	if !j.stopping {
+		j.stopping = true
+		j.cancel()
+	}
+}
+
 func (v *editor) askOutput() {
 	if !v.canEdit() || v.duration <= 0 || v.emptyRange {
 		return
@@ -70,21 +79,26 @@ func (v *editor) startExport(output string) {
 }
 
 func (v *editor) pollExport(now time.Time) {
-	if v.job == nil {
+	job := v.job
+	if job == nil {
 		return
 	}
 	select {
-	case err := <-v.job.done:
-		v.job.cancel()
+	case err := <-job.done:
+		if !job.stopping {
+			job.cancel()
+		}
+		v.notice = ""
 		switch {
+		// A successful return means publication won the race with cancel.
 		case err == nil:
-			v.notice = "Сохранено · " + filepath.Base(v.job.output)
-		case v.job.stopping || errors.Is(err, context.Canceled):
-			v.notice = "Экспорт отменён"
+			v.notice = "Сохранено · " + filepath.Base(job.output)
+		case job.stopping || errors.Is(err, context.Canceled):
+			v.notice = exportCanceled
 		default:
 			v.reportIssue(err.Error())
 		}
-		v.noticeUntil = now.Add(6 * time.Second)
+		v.noticeUntil = now.Add(2500 * time.Millisecond)
 		v.job = nil
 	default:
 	}
@@ -92,7 +106,7 @@ func (v *editor) pollExport(now time.Time) {
 
 func (v *editor) stopExport() {
 	if v.job != nil {
-		v.job.cancel()
+		v.job.stop()
 		<-v.job.done
 	}
 }

@@ -93,14 +93,14 @@ func TestHeadlessPlaybackDuringDrag(t *testing.T) {
 	p, wait := openTestVideo(t, os.Getenv("MONTO_TEST_VIDEO"))
 	v := editor{player: p, pressed: true, drag: top | left, video: image.Rectangle{Max: p.source}}
 	v.crop.reset(p.source)
-	v.start = v.crop.rect
+	v.anchor.crop = v.crop.rect
 	// The full-frame outline is visible before a crop and after a reset.
 	for _, x := range []int{0, 8, 24, 48, 0} {
 		v.mouse = image.Pt(x, x)
 		if x == 0 {
 			v.crop.reset(p.source)
 		} else {
-			v.dragTo(time.Now())
+			v.dragTo()
 		}
 		v.updateOverlay(layout.Context{})
 		want := image.Rectangle{Min: v.mouse, Max: p.source}
@@ -114,14 +114,34 @@ func TestHeadlessPlaybackDuringDrag(t *testing.T) {
 	}
 
 	track := image.Rect(0, 0, 1000, 24)
-	p.seek.begin(p.position, p.duration, track, 400, 0, false)
-	p.movePlayhead(400, track, time.Now())
+	p.seek.begin(p.position, p.duration, track, 413, 0, false)
+	p.movePlayhead(413, track)
+	first := time.Now()
+	p.processSeek(first)
+	if !p.seek.inFlight || p.seek.sent != first {
+		t.Fatal("ordinary drag did not request the first preview immediately")
+	}
 	tol := max(0.002, 1.1/max(1, p.fps))
 	landed := func() bool { return !p.seek.running && math.Abs(p.position-p.seek.target) <= tol }
-	wait("preview before release", func() bool { return p.seek.exact && !p.seek.inFlight && landed() })
+	preview := func() bool { return !p.seek.dirty && !p.seek.inFlight && landed() }
+	wait("preview before release", preview)
+	if p.seek.sent != first {
+		t.Fatal("ordinary drag required a second seek to reach the target")
+	}
 	t.Logf("held at %.6f s", p.position)
-	p.movePlayhead(640, track, time.Now())
-	p.seek.release(time.Now())
+	// Simulate a move and release within one preview interval, regardless
+	// of how long the decoder took to present the first frame.
+	nextMove := first.Add(dragSeekInterval - time.Millisecond)
+	p.movePlayhead(640, track)
+	p.processSeek(nextMove)
+	if !p.seek.dirty || p.seek.inFlight {
+		t.Fatal("drag bypassed the preview throttle")
+	}
+	p.seek.release(nextMove)
+	p.processSeek(nextMove)
+	if p.seek.dirty || !p.seek.inFlight || p.seek.sent != nextMove {
+		t.Fatal("release did not bypass the preview throttle")
+	}
 	wait("release", func() bool { return !p.seek.active() && p.paused && landed() })
 	// A seek may report the requested fractional time between two frame
 	// timestamps. Step once to start the round trip from an actual frame.
@@ -145,15 +165,28 @@ func TestHeadlessPlaybackDuringDrag(t *testing.T) {
 	v.previewBoundary()
 	for _, x := range []int{124, 277, 148} {
 		v.mouse = image.Pt(x, 0)
-		v.dragTo(time.Now())
+		v.dragTo()
 		p.processSeek(time.Now())
 		want := float64(x) * p.duration / float64(track.Dx())
 		if !p.seek.dragging || math.Abs(v.clipRange.from-want) > 1e-8 || p.shownTime() != v.clipRange.from {
 			t.Fatal("expected marker and time label at the cursor")
 		}
-		wait("marker preview", func() bool { return p.seek.exact && !p.seek.inFlight && landed() })
+		wait("marker preview", preview)
 		t.Logf("held at %.3f, player %.3f", want, p.position)
 	}
+}
+
+// Set an exact time on the joined clock, including intervals narrower than
+// a pixel or a nominal frame, to exercise the decoder at the boundaries.
+func seekTestBoundary(v *editor, which marker, at float64) {
+	before := v.snapshot()
+	if which == markIn {
+		v.clipRange.from = at
+	} else {
+		v.clipRange.to = at
+	}
+	v.rememberBounds(before)
+	v.seekTo(at, false)
 }
 
 func TestHeadlessPreviewRange(t *testing.T) {
@@ -179,22 +212,19 @@ func TestHeadlessPreviewRange(t *testing.T) {
 			p, wait := openTestVideo(t, path)
 			v := editor{player: p}
 			v.wholeVideo()
-			enter := func(which marker, input string) {
-				t.Helper()
-				if problem := v.applyTime(which, input); problem != "" {
-					t.Fatal(problem)
-				}
-				wait(input, func() bool { return p.paused && !p.seek.active() && !p.seek.running })
+			trim := func(which marker, at float64) {
+				seekTestBoundary(&v, which, at)
+				wait("trim between frames", func() bool { return p.paused && !p.seek.active() && !p.seek.running })
 			}
-			enter(markIn, "0.251")
-			enter(markOut, "0.252")
+			trim(markIn, 0.251)
+			trim(markOut, 0.252)
 			p.toggle()
 			p.processSeek(time.Now())
 			if !p.emptyRange || !p.paused || p.seek.active() {
 				t.Fatal("empty selection should stay paused without retrying", p.position)
 			}
 			// Only the frame at 0.254166... belongs to the extended cut.
-			enter(markOut, "0.255")
+			trim(markOut, 0.255)
 			if p.emptyRange || p.position < 0.251 || p.position >= 0.255 {
 				t.Fatal("valid single frame was rejected", p.position)
 			}
@@ -210,16 +240,12 @@ func checkPreviewRange(t *testing.T, path string, from, to float64) {
 	v := editor{player: p}
 	v.wholeVideo()
 	settled := func() bool { return !p.seek.active() && !p.seek.running && p.paused }
-	if problem := v.applyTime(markIn, clockText(from)); problem != "" {
-		t.Fatal(problem)
-	}
-	wait("manual in point", settled)
+	seekTestBoundary(&v, markIn, from)
+	wait("in point", settled)
 	if p.position < from-ptsEpsilon || p.position > from+p.frameTolerance() {
-		t.Fatalf("wrong frame after entering %.3f: %.9f", from, p.position)
+		t.Fatalf("wrong frame at in point %.3f: %.9f", from, p.position)
 	}
-	if problem := v.applyTime(markOut, clockText(to)); problem != "" {
-		t.Fatal(problem)
-	}
+	seekTestBoundary(&v, markOut, to)
 	wait("out point", settled)
 	t.Logf("out %.9f, preview %.9f", to, p.position)
 	if p.position >= to || to-p.position > 1/p.fps+0.001 {
@@ -266,7 +292,7 @@ func checkPreviewRange(t *testing.T, path string, from, to float64) {
 	}
 	p.step(true)
 	wait("step inside", func() bool { return settled() && p.position > first })
-	v.markCurrent(markOut)
+	seekTestBoundary(&v, markOut, p.shownTime())
 	wait("single frame", func() bool { return settled() && math.Abs(p.position-first) < 1e-8 })
 	t.Logf("single frame [%.9f, %.9f) at %.9f", from, p.clipRange.to, p.position)
 	v.wholeVideo()
@@ -276,7 +302,7 @@ func checkPreviewRange(t *testing.T, path string, from, to float64) {
 
 	// The generated videos have a keyframe at exactly 1 second. Moving the out
 	// point there must leave the preceding frame visible.
-	p.seekTo(v.setBoundary(markOut, 1), false)
+	seekTestBoundary(&v, markOut, 1)
 	wait("new out point", settled)
 	if p.position >= 1 || p.position < 1-1/p.fps-0.001 {
 		t.Fatalf("wrong frame before 1 s at %.9f", p.position)

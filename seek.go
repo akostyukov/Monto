@@ -10,17 +10,18 @@ import (
 // Floating-point slack in seconds, well below a timestamp tick in OBS.
 const ptsEpsilon = 1e-8
 
+const dragSeekInterval = 50 * time.Millisecond
+
 // Keep the thumb attached to the pointer while mpv is moving between frames.
 // Only the latest target matters. An earlier preview must never move it back.
 type seekControl struct {
 	dragging, settling, resume bool
 	inFlight, running          bool
-	exact, dirty               bool
-	boundary                   bool
-	queuedStep                 int // -1 or +1 while a precise seek is still landing
+	dirty                      bool // target has not been sent to mpv yet
+	queuedStep                 int  // -1 or +1 while a precise seek is still landing
 	offset                     float64
 	target, landed             float64
-	changed, sent, deadline    time.Time
+	sent, deadline             time.Time
 }
 
 func (s *seekControl) active() bool { return s.dragging || s.settling }
@@ -73,10 +74,9 @@ func (s *seekControl) begin(pos, duration float64, track image.Rectangle, x, rad
 		s.resume = resume
 	}
 	s.dragging, s.settling = true, false
-	s.boundary = false
 	s.queuedStep = 0
 	s.sent = time.Time{}
-	s.dirty, s.exact = true, false
+	s.dirty = true
 	s.offset = 0
 	knob := float64(track.Min.X) + float64(track.Dx())*pos/duration
 	if dist := float64(x) - knob; math.Abs(dist) <= float64(radius) {
@@ -84,15 +84,14 @@ func (s *seekControl) begin(pos, duration float64, track image.Rectangle, x, rad
 	}
 }
 
-func (p *player) movePlayhead(x int, track image.Rectangle, now time.Time) {
+func (p *player) movePlayhead(x int, track image.Rectangle) {
 	t := (float64(x-track.Min.X) - p.seek.offset) / float64(max(1, track.Dx()))
-	p.seek.aim(p.clampTime(t*p.duration), now)
+	p.seek.aim(p.clampTime(t * p.duration))
 }
 
-func (s *seekControl) aim(next float64, now time.Time) {
-	if next != s.target || s.sent.IsZero() {
-		s.target, s.changed = next, now
-		s.dirty, s.exact = true, false
+func (s *seekControl) aim(next float64) {
+	if next != s.target {
+		s.target, s.dirty = next, true
 	}
 }
 
@@ -105,12 +104,11 @@ func (p *player) seekTo(t float64, resume bool) {
 	if !p.paused {
 		p.setPaused(true)
 	}
-	now := time.Now()
 	p.seek.queuedStep = 0
 	p.seek.resume = resume
 	p.seek.sent = time.Time{}
-	p.seek.aim(p.clampTime(t), now)
-	p.seek.release(now)
+	p.seek.target, p.seek.dirty = p.clampTime(t), true
+	p.seek.release(time.Now())
 }
 
 // Limit playback in the decoder. A 30 Hz UI poll can miss several frames
@@ -194,7 +192,7 @@ func (p *player) processSeek(now time.Time) {
 	if s.inFlight {
 		return
 	}
-	if s.exact {
+	if !s.dirty {
 		// CommandReply means accepted, not displayed. Ignore stale positions.
 		if s.settling && !s.running {
 			// A restart from the previous segment can arrive during an EDL
@@ -211,17 +209,8 @@ func (p *player) processSeek(now time.Time) {
 		}
 		return
 	}
-	exact := s.boundary || s.settling || p.joined || p.clipRange.from > 0 || p.rangeEnd() < p.duration ||
-		now.Sub(s.changed) >= 100*time.Millisecond
-	// Markers move every frame. Coalesce decoder requests during a drag,
-	// but always seek to the final timestamp immediately on release.
-	if s.dragging && now.Sub(s.sent) < 50*time.Millisecond {
-		return
-	}
-	mode := "absolute+keyframes"
-	if exact {
-		mode = "absolute+exact"
-	} else if !s.dirty {
+	// Keep only the latest target during a drag. Release bypasses the limit.
+	if s.dragging && now.Sub(s.sent) < dragSeekInterval {
 		return
 	}
 	if !p.applyEnd() {
@@ -230,14 +219,14 @@ func (p *player) processSeek(now time.Time) {
 		return
 	}
 	seconds := strconv.FormatFloat(p.seekTime(s.target), 'f', 9, 64)
-	if err := p.client.CommandAsync(seekReply, []string{"seek", seconds, mode}); err != nil {
+	if err := p.client.CommandAsync(seekReply, []string{"seek", seconds, "absolute+exact"}); err != nil {
 		p.reportIssue("Перемотка: " + err.Error())
 		s.resume = false
 		p.finishSeek()
 		return
 	}
 	s.inFlight, s.running = true, true
-	s.dirty, s.exact, s.sent = false, exact, now
+	s.dirty, s.sent = false, now
 }
 
 func (p *player) finishSeek() {

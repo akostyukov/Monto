@@ -1,7 +1,7 @@
 package main
 
 import (
-	"math"
+	"image"
 	"slices"
 )
 
@@ -36,6 +36,16 @@ type timelineEdit struct {
 	bounds             fragment
 	position, duration float64
 	reload             bool
+	reset              *resetState
+	crop               *image.Rectangle
+	mute               *bool
+}
+
+// Only a global reset changes the crop and sound along with the timeline.
+type resetState struct {
+	crop     cropBox
+	mute     bool
+	original float64
 }
 
 func (v *editor) sourceDuration() float64 {
@@ -62,22 +72,11 @@ func (v *editor) sourceTime(at float64, which marker) float64 {
 }
 
 func (v *editor) sourceBoundary(which marker) float64 {
-	return v.sourceTime(v.clipRange.boundary(which), which)
-}
-
-func (v *editor) joinedTime(source float64, which marker) (float64, bool) {
-	if len(v.timeline.pieces) == 0 {
-		return source, true
+	at := v.clipRange.from
+	if which == markOut {
+		at = v.rangeEnd()
 	}
-	var at float64
-	for _, part := range v.timeline.pieces {
-		if source >= part.from-ptsEpsilon && source <= part.to+ptsEpsilon {
-			t := at + max(0, min(part.to, source)-part.from)
-			return t, math.Abs(v.sourceTime(t, which)-source) <= ptsEpsilon
-		}
-		at += part.to - part.from
-	}
-	return 0, false
+	return v.sourceTime(at, which)
 }
 
 // Adjacent pieces that were split but kept need no decoder or encoder join.
@@ -122,6 +121,19 @@ func (v *editor) rememberBounds(before timelineEdit) {
 	}
 }
 
+// Record the initial rectangle once, when the drag ends.
+func (v *editor) rememberCrop(before image.Rectangle) {
+	if before != v.crop.rect {
+		v.timeline.undo = append(v.timeline.undo, timelineEdit{crop: &before})
+	}
+}
+
+func (v *editor) toggleMute() {
+	before := v.mute
+	v.timeline.undo = append(v.timeline.undo, timelineEdit{mute: &before})
+	v.setMute(!before)
+}
+
 func (v *editor) splice(i, count int, reload bool, parts ...span) {
 	t := &v.timeline
 	edit := v.snapshot()
@@ -133,7 +145,7 @@ func (v *editor) splice(i, count int, reload bool, parts ...span) {
 }
 
 func (v *editor) canCut() bool {
-	return v.canEdit() && v.duration > 0 && v.edit == nil && !v.dragging()
+	return v.canEdit() && v.duration > 0 && !v.dragging()
 }
 
 // Return the piece containing the playhead, plus the offset within it.
@@ -241,7 +253,22 @@ func (v *editor) undoEdit() {
 	edit := t.undo[last]
 	t.undo[last] = timelineEdit{}
 	t.undo = t.undo[:last]
-	t.pieces = slices.Replace(t.pieces, edit.index, edit.index+edit.inserted, edit.previous...)
+	// Crop and mute edits leave the playback clock and selection untouched.
+	if edit.crop != nil {
+		v.crop.rect = *edit.crop
+		return
+	}
+	if edit.mute != nil {
+		v.setMute(*edit.mute)
+		return
+	}
+	if reset := edit.reset; reset != nil {
+		t.original, t.pieces = reset.original, edit.previous
+		v.crop = reset.crop
+		v.setMute(reset.mute)
+	} else {
+		t.pieces = slices.Replace(t.pieces, edit.index, edit.index+edit.inserted, edit.previous...)
+	}
 	t.selected = edit.selected
 	v.clipRange = edit.bounds
 	if edit.reload {
@@ -252,16 +279,34 @@ func (v *editor) undoEdit() {
 	}
 }
 
-func (v *editor) resetTimeline() {
-	if len(v.timeline.pieces) == 0 || len(v.timeline.pieces) == 1 && v.timeline.pieces[0] == (span{0, v.sourceDuration()}) {
-		before := v.snapshot()
-		v.wholeVideo()
-		v.rememberBounds(before)
+func (v *editor) canReset() bool {
+	if !v.canCut() {
+		return false
+	}
+	pieces := v.timeline.pieces
+	cuts := len(pieces) > 1 || len(pieces) == 1 && pieces[0] != (span{0, v.sourceDuration()})
+	return cuts || v.clipRange.from > 0 || v.rangeEnd() < v.duration ||
+		v.crop.rect.Size() != v.crop.size || v.mute || v.emptyRange
+}
+
+func (v *editor) resetEdits() {
+	if !v.canReset() {
 		return
 	}
-	pos := v.sourceTime(v.shownTime(), markIn)
-	v.splice(0, len(v.timeline.pieces), true, span{0, v.sourceDuration()})
+	edit := v.snapshot()
+	pos := v.sourceTime(edit.position, markIn)
+	// Transfer the entire piece list to undo. Later cuts start with a fresh slice.
+	edit.previous = v.timeline.pieces
+	edit.reset = &resetState{crop: v.crop, mute: v.mute, original: v.timeline.original}
+	edit.reload = v.timeline.original > 0 && v.duration != v.timeline.original
 	v.duration = v.sourceDuration()
-	v.clipRange = fragment{to: v.duration}
-	v.reloadPreview(pos)
+	v.timeline = timeline{undo: append(v.timeline.undo, edit)}
+	v.crop.reset(v.source)
+	v.setMute(false)
+	if edit.reload {
+		v.clipRange = fragment{to: v.duration}
+		v.reloadPreview(pos)
+	} else {
+		v.wholeVideo()
+	}
 }

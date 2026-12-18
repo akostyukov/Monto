@@ -8,6 +8,7 @@ import (
 
 	"gioui.org/f32"
 	"gioui.org/io/input"
+	"gioui.org/io/key"
 	"gioui.org/io/pointer"
 	"gioui.org/layout"
 	"gioui.org/op"
@@ -74,7 +75,7 @@ func TestDragBeforeRelease(t *testing.T) {
 			frame()
 			down := v.video.Min.Add(image.Pt(3, 3))
 			if control == "timeline" {
-				down = v.track.Min.Add(image.Pt(256, 12)) // Six pixels right of the thumb center.
+				down = image.Pt(v.timeX(p.position)+6, v.track.Min.Y+12)
 			}
 			check := func(delta image.Point) {
 				t.Helper()
@@ -82,7 +83,7 @@ func TestDragBeforeRelease(t *testing.T) {
 					if got := v.crop.projected(v.video).Min.Sub(v.video.Min); got != delta {
 						t.Fatalf("corner moved %v, want %v", got, delta)
 					}
-				} else if want := 5 + float64(delta.X)/50; math.Abs(v.shownTime()-want) > 1e-8 {
+				} else if want := 5 + float64(delta.X)*p.duration/float64(v.track.Dx()); math.Abs(v.shownTime()-want) > 1e-8 {
 					t.Fatalf("thumb at %f s, want %f s", v.shownTime(), want)
 				}
 			}
@@ -180,6 +181,10 @@ func TestFragmentMarkers(t *testing.T) {
 	}
 	for _, which := range []marker{markIn, markOut} {
 		box := v.markerBox(gtx, which)
+		cy := v.track.Min.Y + v.track.Dy()/2
+		if box.Min.X < gtx.Dp(16) || box.Max.X > gtx.Constraints.Max.X-gtx.Dp(16) || box.Min.Y <= cy+gtx.Dp(8) {
+			t.Fatalf("handle %v overlaps the playhead row or outer margins", box)
+		}
 		at := box.Min.Add(box.Size().Div(2))
 		send(pointer.Press, at)
 		if v.clipRange.held != which {
@@ -246,12 +251,132 @@ func TestFragmentMarkers(t *testing.T) {
 	}
 	v.setBoundary(markIn, 3.717)
 	v.setBoundary(markOut, 3.722)
-	if v.clipRange.from != 3.717 || v.clipRange.to != 3.722 {
-		t.Fatal("did not preserve adjacent 180 FPS timestamps", v.clipRange)
+	if v.clipRange.from != 3.717 || v.clipRange.to != 3.717+1/v.fps {
+		t.Fatal("drag did not enforce a one-frame minimum", v.clipRange)
 	}
 	v.wholeVideo()
 	if v.clipRange.from != 0 || v.clipRange.to != 30 {
 		t.Fatal("reset failed")
+	}
+}
+
+func TestPrecisionDrag(t *testing.T) {
+	v := timelineEditor()
+	var q input.Router
+	gtx := layout.Context{Source: q.Source(), Ops: new(op.Ops), Now: time.Now(), Constraints: layout.Exact(image.Pt(820, 560))}
+	frame := func() {
+		gtx.Ops.Reset()
+		gtx.Now = gtx.Now.Add(5 * time.Millisecond)
+		v.seek.inFlight = true
+		v.frame(gtx)
+		q.Frame(gtx.Ops)
+	}
+	mouse := func(kind pointer.Kind, at image.Point, mods key.Modifiers) {
+		e := pointer.Event{Source: pointer.Mouse, Kind: kind, PointerID: 1, Modifiers: mods, Position: f32.Pt(float32(at.X), float32(at.Y))}
+		if kind != pointer.Release {
+			e.Buttons = pointer.ButtonPrimary
+		}
+		q.Queue(e)
+		frame()
+	}
+	frame()
+	original := v.crop.rect
+	at := v.video.Min.Add(image.Pt(2, 2))
+	mouse(pointer.Press, at, key.ModShift)
+	at = at.Add(image.Pt(4, 8))
+	mouse(pointer.Move, at, key.ModShift)
+	if v.crop.rect.Min != image.Pt(1, 2) {
+		t.Fatal("fine movement must use source pixels", v.crop.rect)
+	}
+	q.Queue(key.Event{Name: key.NameShift, State: key.Release})
+	frame()
+	if v.anchor.fine || v.crop.rect.Min != image.Pt(1, 2) {
+		t.Fatal("jump on Shift release", v.crop.rect)
+	}
+	at.X += 30
+	mouse(pointer.Move, at, 0)
+	before := v.crop.rect
+	q.Queue(key.Event{Name: key.NameShift, State: key.Press, Modifiers: key.ModShift})
+	frame()
+	if !v.anchor.fine || before.Min.X <= 31 || v.crop.rect != before {
+		t.Fatal("jump on Shift press", before, v.crop.rect)
+	}
+	at.X -= 4
+	mouse(pointer.Release, at, key.ModShift)
+	if v.crop.rect.Min.X != before.Min.X-1 || len(v.timeline.undo) != 1 {
+		t.Fatal("changing drag speed split a single edit", v.crop.rect)
+	}
+	v.undoEdit()
+	if v.crop.rect != original {
+		t.Fatal("undo did not restore the initial frame")
+	}
+
+	for _, which := range []marker{markIn, markOut} {
+		box := v.markerBox(gtx, which)
+		at := box.Min.Add(box.Size().Div(2))
+		mouse(pointer.Press, at, key.ModShift)
+		dx, want := 4, 1/v.fps
+		if which == markOut {
+			dx, want = -4, v.duration-1/v.fps
+		}
+		at.X += dx
+		mouse(pointer.Move, at, key.ModShift)
+		if !v.anchor.fine || v.shownTime() != want || v.sourceBoundary(which) != want {
+			t.Fatalf("marker %v: got %v, want %v", which, v.clipRange, want)
+		}
+		mouse(pointer.Release, at, key.ModShift)
+	}
+
+	// Even the outer half of the playhead at the right edge is draggable.
+	v.wholeVideo()
+	v.fps = 240
+	v.seekTo(v.duration, false)
+	v.timeline.pieces = []span{{0, 15}, {15, 30}}
+	at = image.Pt(v.track.Max.X+4, v.track.Min.Y+12)
+	mouse(pointer.Press, at, key.ModShift)
+	at.X -= 4
+	mouse(pointer.Move, at, key.ModShift)
+	want := v.duration - 1/v.fps
+	if !v.anchor.fine || v.shownTime() != want {
+		t.Fatal("expected a single fine step from the end", v.shownTime())
+	}
+	q.Queue(key.Event{Name: key.NameShift, State: key.Release})
+	frame()
+	if v.anchor.fine || math.Abs(v.shownTime()-want) > ptsEpsilon {
+		t.Fatal("jump after returning to normal speed", v.shownTime())
+	}
+	mouse(pointer.Release, at, 0)
+	if v.timeline.selected != 0 {
+		t.Fatal("fine drag unexpectedly selected a piece")
+	}
+}
+
+func TestFileButton(t *testing.T) {
+	v := timelineEditor()
+	v.name = "sample.mkv"
+	picked := make(chan struct{}, 1)
+	v.pick = func() { picked <- struct{}{} }
+	gtx := layout.Context{Ops: new(op.Ops), Now: time.Now()}
+	click := func(x int) {
+		gtx.Ops.Reset()
+		v.down, v.mouse, v.click = image.Pt(64, 28), image.Pt(x, 28), true
+		v.drawHeader(gtx, 820, 56)
+	}
+	click(310)
+	if v.choosing {
+		t.Fatal("the hover hint acted like a button")
+	}
+	v.job = &exportJob{}
+	click(64)
+	if v.choosing {
+		t.Fatal("opened another file during export")
+	}
+	v.job = nil
+	click(64)
+	select {
+	case <-picked:
+	case <-time.After(time.Second):
+		t.Fatal("clicking the filename did not open the picker")
 	}
 }
 
@@ -274,13 +399,13 @@ func TestSeekHoldsRequestedTime(t *testing.T) {
 	p := player{duration: 30, position: 6, ready: true, paused: true, fps: 180}
 	track := image.Rect(20, 100, 1020, 124)
 	p.seek.begin(p.position, p.duration, track, 226, 8, false)
-	p.movePlayhead(226, track, now)
+	p.movePlayhead(226, track)
 	if p.shownTime() != 6 {
 		t.Fatal("thumb jumped at press")
 	}
-	p.movePlayhead(726, track, now)
+	p.movePlayhead(726, track)
 	p.seek.release(now)
-	p.seek.exact = true
+	p.seek.dirty = false // mpv accepted the request but still shows the previous frame.
 	p.processSeek(now)
 	if p.shownTime() != 21 || !p.seek.active() {
 		t.Fatal("thumb jumped back to old position")

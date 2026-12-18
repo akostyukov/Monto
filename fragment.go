@@ -19,7 +19,6 @@ const (
 type fragment struct {
 	from, to float64
 	held     marker
-	anchor   float64
 }
 
 func (v *editor) wholeVideo() {
@@ -30,18 +29,9 @@ func (v *editor) wholeVideo() {
 	}
 }
 
-func (v *editor) markCurrent(which marker) {
-	before := v.snapshot()
-	t := v.setBoundary(which, v.shownTime())
-	v.rememberBounds(before)
-	if which == markOut {
-		v.seekTo(t, false)
-	}
-}
-
 func (v *editor) previewBoundary() {
 	v.seek.begin(v.shownTime(), v.duration, v.track, v.mouse.X, 0, false)
-	v.seek.resume, v.seek.boundary = false, true
+	v.seek.resume = false
 	if !v.paused {
 		v.setPaused(true)
 	}
@@ -49,10 +39,9 @@ func (v *editor) previewBoundary() {
 
 func (v *editor) setBoundary(which marker, seconds float64) float64 {
 	f := &v.clipRange
-	// Keep the handles apart by one nominal frame when dragging. Buttons
-	// use actual timestamps, which may be closer on a millisecond time base.
+	// Keep the handles apart by one nominal frame when dragging.
 	gap := min(v.duration, 1/max(1, v.fps))
-	if v.fps <= 0 || f.held == noMarker && (which == markIn && seconds < f.to || which == markOut && seconds > f.from) {
+	if v.fps <= 0 {
 		gap = min(gap, 0.001)
 	}
 	if which == markIn {
@@ -70,6 +59,15 @@ func (v *editor) timeX(seconds float64) int {
 	return v.track.Min.X + int(math.Round(float64(v.track.Dx())*min(1, max(0, seconds/v.duration))))
 }
 
+// Include the outer half of the playhead at either end of the track.
+func (v *editor) overTrack(gtx layout.Context) bool {
+	hit := v.track
+	hit.Min.X -= gtx.Dp(8)
+	hit.Max.X += gtx.Dp(8)
+	hit.Max.Y = v.track.Min.Y + v.track.Dy()/2 + gtx.Dp(12)
+	return v.mouse.In(hit)
+}
+
 // The playhead and the two brackets occupy separate rows. A short
 // selection can be narrower than a pixel; its handles extend outwards.
 func (v *editor) markerBox(gtx layout.Context, which marker) image.Rectangle {
@@ -78,7 +76,7 @@ func (v *editor) markerBox(gtx layout.Context, which marker) image.Rectangle {
 	if which == markOut {
 		x = v.timeX(v.clipRange.to) + w
 	}
-	return image.Rect(x-w, cy+gtx.Dp(7), x, cy+gtx.Dp(26))
+	return image.Rect(x-w, cy+gtx.Dp(12), x, cy+gtx.Dp(31))
 }
 
 func (v *editor) markerAt(gtx layout.Context) marker {
@@ -99,8 +97,19 @@ func (v *editor) markerAt(gtx layout.Context) marker {
 	return noMarker
 }
 
-func (v *editor) moveMarker() float64 {
-	f := &v.clipRange
-	delta := float64(v.mouse.X-v.down.X) * v.duration / float64(max(1, v.track.Dx()))
-	return v.setBoundary(f.held, f.anchor+delta)
+// At least four pointer pixels per source pixel or nominal frame. Very
+// short clips and magnified video should never speed up when Shift is held.
+func fineStep(width int, units float64) int {
+	return max(4, int(math.Ceil(float64(width)/max(1, units))))
+}
+
+func (v *editor) dragSeconds(dx int) float64 {
+	if !v.anchor.fine {
+		return float64(dx) * v.duration / float64(max(1, v.track.Dx()))
+	}
+	fps := v.fps
+	if fps <= 0 {
+		fps = 1000 // Millisecond steps when the frame rate is unknown.
+	}
+	return float64(dx/fineStep(v.track.Dx(), v.duration*fps)) / fps
 }

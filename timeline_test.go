@@ -52,12 +52,11 @@ func TestTimelineMapping(t *testing.T) {
 	if v.duration != 20 || v.sourceDuration() != 30 {
 		t.Fatal("wrong edited duration")
 	}
-	if v.applyTime(markIn, "12.000") == "" || v.applyTime(markIn, "5") != "" || v.applyTime(markOut, "28") != "" {
-		t.Fatal("incorrect source mapping")
-	}
+	seekTestBoundary(v, markIn, 5)
+	seekTestBoundary(v, markOut, 18)
 	check(span{5, 10}, span{15, 20}, span{25, 28})
 	if v.sourceBoundary(markOut) != 28 || v.clipRange.to != 18 {
-		t.Fatal("manual out point")
+		t.Fatal("out marker mapped to the wrong source time")
 	}
 	v.seekTo(12, false)
 	v.split()
@@ -78,7 +77,7 @@ func TestTimelineMapping(t *testing.T) {
 	if got := v.retained(0, v.duration); !slices.Equal(got, []span{{0, 5}, {15, 20}, {28, 30}}) {
 		t.Fatal("deleted hidden material", got)
 	}
-	v.resetTimeline()
+	v.resetEdits()
 	check(span{0, 30})
 	v.undoEdit()
 	check(span{15, 20})
@@ -88,6 +87,46 @@ func TestTimelineMapping(t *testing.T) {
 	check(span{0, 30})
 	if v.duration != 30 || v.clipRange.from != 0 || v.clipRange.to != 30 {
 		t.Fatal("undo original")
+	}
+}
+
+func TestResetEdits(t *testing.T) {
+	for _, change := range []string{"crop", "mute", "trim", "split", "delete"} {
+		t.Run(change, func(t *testing.T) {
+			v := timelineEditor()
+			v.crop.reset(v.source)
+			switch change {
+			case "crop":
+				v.crop.rect.Min.X = 12
+			case "mute":
+				v.setMute(true)
+			case "trim":
+				v.clipRange.from = 1.75
+			case "split", "delete":
+				v.seekTo(12, false)
+				v.split()
+				if change == "delete" {
+					v.deletePiece()
+				}
+			}
+			before, crop, mute := v.snapshot(), v.crop, v.mute
+			pieces := slices.Clone(v.timeline.pieces)
+			v.resetEdits()
+			if v.canReset() || v.clipRange != (fragment{to: 30}) || v.duration != 30 || v.mute ||
+				v.crop.rect != (image.Rectangle{Max: v.source}) || len(v.timeline.pieces) != 0 {
+				t.Fatal("reset did not restore the source")
+			}
+			// A new cut must not overwrite the pieces saved by reset.
+			v.seekTo(4, false)
+			v.split()
+			v.undoEdit()
+			v.undoEdit()
+			if !v.canReset() || v.crop != crop || v.mute != mute || v.clipRange != before.bounds ||
+				v.duration != before.duration || v.timeline.selected != before.selected ||
+				!slices.Equal(v.timeline.pieces, pieces) {
+				t.Fatal("undo reset lost the original edit")
+			}
+		})
 	}
 }
 
@@ -102,19 +141,32 @@ func TestTimelineControls(t *testing.T) {
 		v.frame(gtx)
 		q.Frame(gtx.Ops)
 	}
-	click := func(x, y int) {
-		e := pointer.Event{Kind: pointer.Press, Source: pointer.Mouse, PointerID: 1, Buttons: pointer.ButtonPrimary, Position: f32.Pt(float32(x), float32(y))}
+	gesture := func(from, to image.Point) {
+		e := pointer.Event{Kind: pointer.Press, Source: pointer.Mouse, PointerID: 1, Buttons: pointer.ButtonPrimary, Position: f32.Pt(float32(from.X), float32(from.Y))}
 		q.Queue(e)
 		frame()
+		if from != to {
+			for _, at := range []image.Point{from.Add(to.Sub(from).Div(2)), to} {
+				e.Kind, e.Position = pointer.Move, f32.Pt(float32(at.X), float32(at.Y))
+				q.Queue(e)
+				frame()
+			}
+		}
 		e.Kind, e.Buttons = pointer.Release, 0
 		q.Queue(e)
 		frame()
+	}
+	click := func(x, y int) {
+		gesture(image.Pt(x, y), image.Pt(x, y))
 	}
 	press := func(k key.Name, mods key.Modifiers) {
 		q.Queue(key.Event{Name: k, Modifiers: mods, State: key.Press})
 		frame()
 	}
 	frame()
+	if v.video.Min.X != (gtx.Constraints.Max.X-v.video.Dx())/2 || v.canReset() {
+		t.Fatalf("expected centered, unedited preview, got %v", v.video)
+	}
 	cy := v.track.Min.Y + v.track.Dy()/2
 	click(v.timeX(7.5), cy)
 	press("S", 0)
@@ -143,16 +195,68 @@ func TestTimelineControls(t *testing.T) {
 	if v.duration != 30 {
 		t.Fatal("undo button")
 	}
+	// A click on a handle is a no-op, a continuous drag is a single edit.
+	handle := v.video.Min.Add(image.Pt(2, 2))
+	original, n := v.crop.rect, len(v.timeline.undo)
+	gesture(handle, handle)
+	gesture(handle, handle.Add(image.Pt(36, 16)))
+	changed := v.crop.rect
+	if changed == original || len(v.timeline.undo) != n+1 {
+		t.Fatal("wrong number of edits for one crop gesture")
+	}
+	click(610, 410)
+	if !v.mute || len(v.timeline.undo) != n+2 {
+		t.Fatal("mute missing from undo history")
+	}
+	v.seekTo(18, false)
+	seek := v.seek
+	press("Z", key.ModCtrl)
+	if v.mute || v.crop.rect != changed || v.seek != seek || v.timeline.selected != 2 {
+		t.Fatal("undo mute changed crop, playhead or selection")
+	}
+	click(330, 410)
+	if v.crop.rect != original || v.seek != seek || v.timeline.selected != 2 || len(v.timeline.undo) != n {
+		t.Fatal("undo crop changed playhead, selection or previous edits")
+	}
 	press(key.NameEscape, 0)
 	press(key.NameDeleteForward, 0)
 	if v.duration != 30 {
 		t.Fatal("deleted while no selection")
 	}
-	click(740, 336)
-	press(key.NameDeleteForward, 0)
-	press("S", 0)
+	click(610, 410)
+	if !v.mute {
+		t.Fatal("mute control missed")
+	}
+	v.crop.rect = v.crop.rect.Inset(20)
+	v.clipRange = fragment{from: 2, to: 25}
+	before, crop, history := v.clipRange, v.crop, len(v.timeline.undo)
+	click(760, 410)
+	if v.canReset() || v.mute || v.crop.rect != (image.Rectangle{Max: v.source}) ||
+		v.clipRange != (fragment{to: 30}) || len(v.timeline.pieces) != 0 {
+		t.Fatal("incomplete reset")
+	}
+	click(760, 410)
+	if len(v.timeline.undo) != history+1 {
+		t.Fatal("reset should add one undo step, even when clicked again")
+	}
 	press("Z", key.ModCtrl)
-	if v.edit == nil || len(v.timeline.pieces) != 3 || v.duration != 30 {
-		t.Fatal("editing time triggered a timeline shortcut")
+	if !v.mute || v.crop != crop || v.clipRange != before || len(v.timeline.pieces) != 3 {
+		t.Fatal("undo reset lost edits")
+	}
+	click(460, 522)
+	if v.seek.target != before.to || v.seek.resume {
+		t.Fatal("jump to end")
+	}
+	click(360, 522)
+	if v.seek.target != before.from || v.seek.resume {
+		t.Fatal("jump to start")
+	}
+	click(410, 522)
+	if !v.seek.resume || v.seek.target != before.from {
+		t.Fatal("play from the selected start")
+	}
+	click(410, 522)
+	if v.seek.resume {
+		t.Fatal("pause should cancel pending playback")
 	}
 }

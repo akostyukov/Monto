@@ -30,6 +30,7 @@ func checkJoinedPlayback(t *testing.T, path string) {
 		t.Skip("short or low-rate recording")
 	}
 	v := editor{player: p, video: image.Rectangle{Max: p.source}}
+	v.crop.reset(p.source)
 	v.wholeVideo()
 	original := p.duration
 	settled := func() bool {
@@ -73,15 +74,11 @@ func checkJoinedPlayback(t *testing.T, path string) {
 	if p.position-prev > 2*p.frameTolerance() {
 		t.Fatal("skipped over frames")
 	}
-	for _, e := range []struct {
-		m marker
-		s string
-	}{{markIn, "3.6"}, {markOut, "4.6"}} {
-		if problem := v.applyTime(e.m, e.s); problem != "" {
-			t.Fatal(problem)
-		}
-		wait("trim joined preview", settled)
-	}
+	seekTestBoundary(&v, markIn, 3.6)
+	wait("trim joined start", settled)
+	// Two 0.2 s cuts put source time 4.6 at 4.2 on the joined timeline.
+	seekTestBoundary(&v, markOut, 4.2)
+	wait("trim joined end", settled)
 	want := []span{{3.6, 3.8}, {4, 4.2}, {4.4, 4.6}}
 	parts := v.retained(v.clipRange.from, v.clipRange.to)
 	if !slices.EqualFunc(parts, want, nearSpan) {
@@ -99,7 +96,6 @@ func checkJoinedPlayback(t *testing.T, path string) {
 		path := filepath.Join(t.TempDir(), "Склейка"+filepath.Ext(p.path))
 		// Follow the real save-dialog response through the worker and UI.
 		v.tools, v.choosing = tools, true
-		v.crop.reset(p.source)
 		v.handleFileChoice(fileChoice{save: true, name: path})
 		job := v.job
 		if job == nil || v.choosing {
@@ -116,13 +112,23 @@ func checkJoinedPlayback(t *testing.T, path string) {
 		info := exportTool(t, tools.probe, "-select_streams", "V:0", "-count_frames", "-show_entries", "stream=avg_frame_rate,nb_read_frames:format=duration", "-of", "compact=p=0", path)
 		t.Log("export", strings.TrimSpace(string(info)))
 	}
-	v.resetTimeline()
+	full := v.crop.rect
+	cropped := full.Inset(2)
+	v.crop.rect = cropped
+	v.setMute(true)
+	v.resetEdits()
 	check(original)
-	if p.joined {
-		t.Fatal("reset kept the edit list")
+	if p.joined || p.clipRange.from != 0 || math.Abs(p.clipRange.to-original) > ptsEpsilon {
+		t.Fatal("reset kept the edit list or trim markers")
+	}
+	if v.crop.rect != full || v.mute || p.client.GetPropertyString("mute") != "no" {
+		t.Fatal("reset kept the crop or muted audio")
 	}
 	v.undoEdit()
 	check(original - 0.4)
+	if v.crop.rect != cropped || !v.mute || p.client.GetPropertyString("mute") != "yes" {
+		t.Fatal("undo reset lost crop or mute")
+	}
 	if !slices.EqualFunc(v.retained(v.clipRange.from, v.clipRange.to), want, nearSpan) {
 		t.Fatal("undo reset lost parts")
 	}
