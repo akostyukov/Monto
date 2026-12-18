@@ -1,0 +1,10 @@
+/*.exe
+/libmpv-2.dll
+/mpv-2.dll
+/*.mp4
+/*.mkv
+/*.mov
+/*.avi
+/dist/
+.idea
+TESTING.md
